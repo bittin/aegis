@@ -130,16 +130,14 @@ struct ConfigUpdateRequest {
     paranoid_mode: Option<bool>,
     reminder_days: Option<u32>,
     backup_interval_hours: Option<u32>,
-    /// "system" or one of `i18n::LANGUAGES`.
+    /// "system" or a language from `i18n::languages()`.
     language: Option<String>,
 }
 
 impl ConfigUpdateRequest {
     fn apply(self, config: &mut crate::config::AgentConfig) {
         if let Some(lang) = self.language {
-            config.language = crate::i18n::LANGUAGES
-                .contains(&lang.as_str())
-                .then_some(lang);
+            config.language = crate::i18n::is_offered(&lang).then_some(lang);
             crate::i18n::set_language(config.language.as_deref());
         }
         if let Some(sources) = self.backup_sources {
@@ -582,10 +580,19 @@ pub(crate) fn display_label(s: &BackupSource) -> String {
     }
 }
 
-/// Every text in the current language (English where a translation is missing).
+/// Every text in the current language (English where a translation is missing), and the
+/// languages the user can pick.
 async fn get_i18n() -> Json<serde_json::Value> {
     let lang = crate::i18n::language();
-    Json(serde_json::json!({ "lang": lang, "strings": crate::i18n::catalog(lang) }))
+    let languages: Vec<_> = crate::i18n::languages()
+        .into_iter()
+        .map(|(code, name)| serde_json::json!({ "code": code, "name": name }))
+        .collect();
+    Json(serde_json::json!({
+        "lang": lang,
+        "strings": crate::i18n::catalog(lang),
+        "languages": languages,
+    }))
 }
 
 async fn get_status(State(state): State<SharedState>) -> Json<StatusResponse> {
