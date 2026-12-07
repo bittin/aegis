@@ -476,7 +476,7 @@
     "you_can_close_this_window": "Du kan stänga det här fönstret.",
     "type_this_backup_s_passphrase": "Skriv lösenfrasen för säkerhetskopian på den här enheten",
     "continuing_passphrase_lead": "Den här enheten har en säkerhetskopia från en annan dator. Skriv dess lösenfras för att fortsätta den säkerhetskopian här.",
-    "language_name": "Engelska",
+    "language_name": "Svenska",
     "drive_plugged_in": "{{name}} är inkopplad",
     "plugged_in_drive": "Inkopplad enhet",
     "plug_in_a_usb_drive_to_start": "Anslut ett USB-minne för att börja.",
