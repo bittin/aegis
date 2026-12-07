@@ -93,6 +93,8 @@ let setupFolders = [];
 let deviceList = [];
 let partitionIndex = new Map();
 let selectedPartitionPath = null;
+// Mount path of the drive "Start a new backup" was chosen for, or null.
+let newBackupMount = null;
 // What this computer can do with drives; null until the agent answers.
 let preflight = null;
 
@@ -141,9 +143,10 @@ function showView(id) {
   views.forEach((view) => {
     view.classList.toggle("hidden", view.id !== id);
   });
-  document.getElementById("home-btn").classList.toggle("hidden", id === "dashboard" || id === "setup");
+  document.getElementById("home-btn").classList.toggle("hidden", ["dashboard", "setup", "drive-found"].includes(id));
   document.body.dataset.view = id;
   currentView = id;
+  if (id !== "restore") restoreOnlyId = restoreOnlyPass = null;
   if (id === "setup") {
     fetchDevices();
     fetchPreflight();
@@ -381,18 +384,22 @@ function requestPassphrase(message) {
 // accepted it, so a typo never sticks. `verifies: false` for calls that accept any passphrase
 // up front (starting a backup checks it later). Returns { res, detail }, or null if cancelled.
 async function postWithPassphrase(path, payload, promptMessage, { verifies = true } = {}) {
+  // Another computer's backup opened with Get files back has its own passphrase, used for it
+  // alone and never sent anywhere else.
+  const scoped = !!restoreOnlyId && payload.drive_id === restoreOnlyId;
+  const remember = (value) => (scoped ? (restoreOnlyPass = value) : (sessionPassphrase = value));
   const post = (passphrase) =>
     fetch(`${API}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...payload, passphrase }),
     });
-  let res = await post(sessionPassphrase);
+  let res = await post(scoped ? restoreOnlyPass : sessionPassphrase);
   let detail = res.ok ? "" : await res.text();
   let message = promptMessage;
   while (!res.ok && /passphrase/i.test(detail)) {
     if (/wrong/i.test(detail)) {
-      sessionPassphrase = null;
+      remember(null);
       message = t("that_passphrase_didn_t_open_th");
     }
     const passphrase = await requestPassphrase(message);
@@ -400,7 +407,7 @@ async function postWithPassphrase(path, payload, promptMessage, { verifies = tru
     res = await post(passphrase);
     detail = res.ok ? "" : await res.text();
     if (res.ok && verifies && !currentStatus?.config?.paranoid_mode) {
-      sessionPassphrase = passphrase;
+      remember(passphrase);
     }
   }
   return { res, detail: detail.trim() };
@@ -576,11 +583,18 @@ function formatGB(bytes) {
 // A drive can hold several backups (e.g. one per company). The UI acts on one at a time:
 // the one picked here, else the agent's default (status.drive.drive_id).
 let pickedInstanceId = null;
+// A backup from another computer opened only to get files back ("Get files back"). The agent
+// doesn't list it as one of this drive's backups, so Restore acts on it while that view is open.
+let restoreOnlyId = null;
+let restoreOnlyPass = null;
 
 function applyPickedInstance(status) {
   const ids = status?.drive?.instance_ids || [];
   const trusted = status?.trusted_drives || [];
-  if (pickedInstanceId && ids.includes(pickedInstanceId)) {
+  if (restoreOnlyId && currentView === "restore" && status?.drive) {
+    status.drive.drive_id = restoreOnlyId;
+    status.drive.trusted = !!status.drive.connected;
+  } else if (pickedInstanceId && ids.includes(pickedInstanceId)) {
     status.drive.drive_id = pickedInstanceId;
     const t = trusted.find((d) => d.drive_id === pickedInstanceId);
     if (t) status.drive.label = t.label;
@@ -629,6 +643,105 @@ function renderStatus(status) {
   updateActionState(status);
   renderSetup();
   renderHome(status);
+  renderDriveFound(status);
+}
+
+// A drive with backups this computer doesn't know: ask what to do with them. Once per plug-in:
+// a choice or Not now keeps it away until the drive is unplugged.
+let driveFoundDismissed = null;
+
+function driveFoundKey(status) {
+  const d = status?.drive;
+  return d?.connected && d.unknown_backups > 0 ? d.mount_path : null;
+}
+
+function renderDriveFound(status) {
+  const key = driveFoundKey(status);
+  if (driveFoundDismissed && key !== driveFoundDismissed) driveFoundDismissed = null;
+  if (currentView === "drive-found") {
+    if (!key) return showView("dashboard");
+  } else {
+    // Never over a dialog or half-way through something; the first run's setup is still on step 1.
+    const free = currentView === "dashboard" || (currentView === "setup" && setupStep === 0);
+    if (!key || key === driveFoundDismissed || !free || !modalOverlay.classList.contains("hidden")) return;
+    showView("drive-found");
+  }
+  const count = status.drive.unknown_backups;
+  document.getElementById("drive-found-drive").textContent = pluggedInText(status.drive);
+  document.getElementById("drive-found-title").textContent = t("drive_found_title", { count });
+  document.getElementById("drive-found-lead").textContent = t("drive_found_lead", { count });
+}
+
+function leaveDriveFound() {
+  driveFoundDismissed = driveFoundKey(currentStatus);
+}
+
+// "Continue a backup here": the passphrase picks which of the drive's backups; setting the drive
+// up with it adopts that backup (the agent answers existing: true). A passphrase that opens none
+// of them asks again and creates nothing. "Get files back" (restoreOnly) opens that backup for
+// Restore only: nothing on the drive changes and nothing is ever backed up into it.
+async function continueBackupHere(restoreOnly = false) {
+  const mount_path = currentStatus?.drive?.mount_path;
+  const config = currentStatus?.config || {};
+  let message = t("type_the_passphrase_of_the_bac");
+  for (;;) {
+    const passphrase = await requestPassphrase(message);
+    if (!passphrase) return;
+    showLoadingOverlay(t("opening_drive"));
+    let res;
+    try {
+      res = await fetch(`${API}/drives/setup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mount_path,
+          label: null,
+          backup_sources: null,
+          passphrase,
+          remember_passphrase: !!config.remember_passphrase,
+          paranoid_mode: !!config.paranoid_mode,
+          ...(restoreOnly ? { restore_only: true } : {}),
+        }),
+      });
+    } catch (err) {
+      console.error(err);
+      return uiAlert(t("setup_failed_check_your_connec"));
+    } finally {
+      hideLoadingOverlay();
+    }
+    if (res.status === 409) {
+      message = t("that_passphrase_didn_t_open_th");
+      continue;
+    }
+    if (!res.ok) return uiAlert(formatErrorMessage(await res.text(), false), t("setup_failed"));
+    const data = await res.json();
+    leaveDriveFound();
+    if (restoreOnly) {
+      restoreOnlyId = data.drive_id;
+      restoreOnlyPass = config.paranoid_mode ? null : passphrase;
+      openRestore(data.drive_id);
+      return fetchStatus();
+    }
+    pickedInstanceId = data.drive_id;
+    showView("dashboard");
+    await fetchStatus();
+    return showHandoverInfo(data);
+  }
+}
+
+// "Start a new backup": the usual setup, this drive picked. Its setup creates a separate backup
+// without asking again whether to.
+async function startNewBackupHere() {
+  const mount = currentStatus?.drive?.mount_path;
+  leaveDriveFound();
+  openSetup();
+  newBackupMount = mount;
+  await fetchDevices();
+  const sel = [...partitionIndex.values()].find((s) => s.mountpoint && s.mountpoint === mount);
+  if (!sel) return;
+  selectedPartitionPath = sel.partition.path;
+  document.querySelectorAll('input[name="setup-drive"]').forEach((i) => (i.checked = i.value === selectedPartitionPath));
+  renderSetup();
 }
 
 function formatWhen(epoch) {
@@ -654,6 +767,13 @@ function button(className, text, onClick, disabled = false) {
   return b;
 }
 
+// "<drive> is plugged in", named as the drive list names it; the device list may arrive after
+// the status, so the drive strip refreshes both places.
+function pluggedInText(drive) {
+  const dev = deviceList.find((d) => (d.partitions || []).some((p) => (p.mountpoints || []).includes(drive.mount_path)));
+  return t("drive_plugged_in", { name: dev?.model || t("usb_drive") });
+}
+
 // The plugged-in drive: its name, free space and Eject. A drive with no backup known here
 // shows too; the header's Add backup sets it up.
 function renderDriveStrip(status) {
@@ -661,8 +781,8 @@ function renderDriveStrip(status) {
   const drive = status.drive;
   strip.classList.toggle("hidden", !drive?.connected);
   if (!drive?.connected) return;
-  const dev = deviceList.find((d) => (d.partitions || []).some((p) => (p.mountpoints || []).includes(drive.mount_path)));
-  document.getElementById("drive-strip-name").textContent = t("drive_plugged_in", { name: dev?.model || t("usb_drive") });
+  document.getElementById("drive-strip-name").textContent = pluggedInText(drive);
+  document.getElementById("drive-found-drive").textContent = pluggedInText(drive);
   const free = drive.free_bytes;
   const total = drive.total_bytes;
   const known = typeof free === "number" && typeof total === "number" && total > 0;
@@ -1154,6 +1274,7 @@ function setupSources() {
 // First run, Add backup and the empty home all start here.
 function openSetup() {
   setupStep = 0;
+  newBackupMount = null;
   setupFolders = [];
   document.querySelectorAll("#setup-folders .folder-card.custom").forEach((card) => card.remove());
   document.querySelectorAll("#setup-folders input").forEach((box) => (box.checked = true));
@@ -1312,6 +1433,7 @@ async function finishSetup(sel) {
       passphrase,
       remember_passphrase,
       paranoid_mode,
+      ...(newBackupMount && mountPath === newBackupMount ? { new_instance: true } : {}),
     });
     if (!res) return;
     if (!res.ok) return uiAlert(formatErrorMessage(await res.text(), false), t("setup_failed"));
@@ -1647,7 +1769,7 @@ async function saveConfig(payload, savedNoteId) {
       return false;
     }
     currentStatus = await res.json();
-    if (currentStatus.config?.paranoid_mode) sessionPassphrase = null;
+    if (currentStatus.config?.paranoid_mode) sessionPassphrase = restoreOnlyPass = null;
     configFormsFilled = false;
     renderStatus(currentStatus);
     const note = savedNoteId && document.getElementById(savedNoteId);
@@ -2147,6 +2269,13 @@ function setupListeners() {
   ].forEach(([id, view]) => document.getElementById(id).addEventListener("click", () => showView(view)));
   ["add-backup-btn", "home-empty-add"].forEach((id) => document.getElementById(id).addEventListener("click", openSetup));
   document.getElementById("setup-next").addEventListener("click", setupNext);
+  document.getElementById("found-restore").addEventListener("click", () => continueBackupHere(true));
+  document.getElementById("found-continue").addEventListener("click", () => continueBackupHere());
+  document.getElementById("found-new").addEventListener("click", startNewBackupHere);
+  document.getElementById("found-not-now").addEventListener("click", () => {
+    leaveDriveFound();
+    showView("dashboard");
+  });
   document.getElementById("setup-back").addEventListener("click", setupBack);
   document.getElementById("setup-erase-link").addEventListener("click", showErase);
   document.getElementById("add-folder").addEventListener("click", addSetupFolder);
@@ -2203,7 +2332,7 @@ function setupListeners() {
 
   const paranoid = document.getElementById("paranoid-mode");
   paranoid.addEventListener("change", () => {
-    if (paranoid.checked) sessionPassphrase = null;
+    if (paranoid.checked) sessionPassphrase = restoreOnlyPass = null;
   });
 
   document.getElementById("loading-cancel").addEventListener("click", () => {

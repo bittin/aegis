@@ -45,6 +45,12 @@ Response fields:
   `free_bytes` and `total_bytes` (bytes free/total on that drive's mount, if known).
   `instance_ids` lists the backups on the connected drive that this computer uses; `drive_id`
   is the first of them (or the drive's own id when none is set up here).
+  `unknown_backups` counts the backups on the connected drive that this computer doesn't use
+  (made on another computer); 0 when no drive is connected, its format is newer than this
+  version reads, or this computer already backs up to the drive (those backups stay reachable
+  through `POST /v1/drives/setup`). Counted when the drive is plugged in and after `POST /v1/drives/setup`. The UI
+  shows the "This drive already has N backups" screen when it is above 0. Example:
+  `"drive": {"connected": true, "trusted": false, "drive_id": "d-1f2e", "instance_ids": [], "mount_path": "/media/ana/SANDISK", "unknown_backups": 2, ...}`
 - `last_run`: last run summary; `drive_id` is the config key of the backup it belongs to (null if unknown or in older saved state); `drive_almost_full` is true if the drive had under 10% free
   space after this run
 - `running`: boolean
@@ -110,7 +116,8 @@ Request:
   "passphrase": "...",
   "remember_passphrase": false,
   "paranoid_mode": false,
-  "new_instance": false
+  "new_instance": false,
+  "restore_only": false
 }
 ```
 
@@ -118,6 +125,18 @@ The passphrase is tried against every backup on the drive. If one opens, this co
 If the drive has backups but none opens, the response is `409` unless `new_instance` is true
 (then a separate backup is created). If the passphrase opens a backup this computer already
 uses, the two join: it keeps its name and the given folders are added to its own (`joined: true`).
+
+`restore_only: true` ("Get files back") opens the backup the passphrase opens for restoring only.
+Nothing is written to the drive (no drive marker is created; `409` if none opens) and the global
+`remember_passphrase` / `paranoid_mode` settings are left as they are. The backup is kept in this
+computer's memory only, apart from its own backups (never saved; forgotten when the drive is
+unplugged or the agent restarts): `/snapshots`, `/snapshots/stats`,
+`/snapshots/browse` and `/restore` accept its `drive_id` while the drive is plugged in, but it never
+appears in `trusted_drives`, still counts in `unknown_backups`, and `/backup/run` refuses it (`400`).
+Its passphrase is never stored, not even in the system keychain.
+Setting the same backup up normally later turns it into one of this computer's backups. Response:
+`existing: true`, `joined: false`, empty `previous_computers`. Not combinable with `new_instance`
+(`400`).
 
 Response:
 ```
