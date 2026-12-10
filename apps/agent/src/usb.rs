@@ -546,7 +546,10 @@ async fn start_backup_if_eligible(state: &SharedState, drive_id: &str, mount_pat
             debug!("update installing; skipping automatic backup");
             return;
         }
-        guard.running_drive_ids.insert(drive_id.to_string());
+        // Checked again under the write lock: a passphrase change may have taken it meanwhile.
+        if !guard.running_drive_ids.insert(drive_id.to_string()) {
+            return;
+        }
     }
     let state_clone = state.clone();
     let drive_id = drive_id.to_string();
@@ -560,6 +563,13 @@ async fn start_backup_if_eligible(state: &SharedState, drive_id: &str, mount_pat
             guard.running_cancel_tokens.remove(&drive_id);
         }
         if let Err(err) = result {
+            // The remembered passphrase no longer opens the backup (changed on another
+            // computer): forget it, so Aegis asks for it instead of failing at every plug-in.
+            if err.to_string() == crate::restic::WRONG_PASSPHRASE {
+                if let Err(e) = keychain::delete_passphrase(&drive_id) {
+                    warn!("Keychain delete failed: {}", Redact::new(e));
+                }
+            }
             error!("Auto backup failed: {}", Redact::new(err));
         }
     });

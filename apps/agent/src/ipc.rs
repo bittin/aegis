@@ -7,6 +7,7 @@ use crate::drive::{
     write_marker, DriveMarker,
 };
 use crate::keychain;
+use crate::keys::{remember_typed, resolve_passphrase};
 use crate::logging::Redact;
 use crate::recovery::export_recovery_kit;
 use crate::restic::Restic;
@@ -57,6 +58,8 @@ struct TrustedDriveSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     restore_test: Option<RestoreTest>,
     options: BackupOptions,
+    /// This computer made a recovery passphrase for it; a new one replaces it.
+    recovery_passphrase: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -371,7 +374,7 @@ impl Drop for BusyGuard {
     }
 }
 
-fn updating() -> (StatusCode, String) {
+pub(crate) fn updating() -> (StatusCode, String) {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         crate::i18n::t("aegis_is_installing_an_update"),
@@ -600,6 +603,14 @@ pub async fn serve(listener: tokio::net::TcpListener, state: SharedState) -> any
         .route("/v1/drives/delete-backup", post(delete_backup))
         .route("/v1/drives/update", post(update_drive))
         .route("/v1/drives/passphrase-sheet", post(passphrase_sheet))
+        .route(
+            "/v1/drives/recovery-passphrase",
+            post(crate::keys::recovery_passphrase),
+        )
+        .route(
+            "/v1/drives/change-passphrase",
+            post(crate::keys::change_passphrase),
+        )
         .route("/v1/passphrase-suggestion", post(suggest_passphrase))
         .route("/v1/maintenance", post(maintenance))
         .route("/v1/source-code", post(open_source_code))
@@ -755,6 +766,7 @@ async fn get_status(State(state): State<SharedState>) -> Json<StatusResponse> {
                 backup_sources,
                 restore_test: d.restore_test,
                 options: d.options.clone(),
+                recovery_passphrase: d.recovery_key_id.is_some(),
             }
         })
         .collect();
@@ -1085,6 +1097,7 @@ async fn setup_drive(
             .unwrap_or_default(),
         restore_test: known.as_ref().and_then(|k| k.restore_test),
         options,
+        recovery_key_id: known.as_ref().and_then(|k| k.recovery_key_id.clone()),
         extra: known.map(|k| k.extra).unwrap_or_default(),
     };
     guard
@@ -1476,21 +1489,13 @@ async fn start_backup(
     Json(req): Json<BackupRequest>,
 ) -> Result<Json<BackupStartResponse>, (StatusCode, String)> {
     let config = { state.read().await.config.clone() };
-    {
-        let guard = state.read().await;
-        if guard.running_drive_ids.contains(&req.drive_id) {
-            return Err((
-                StatusCode::CONFLICT,
-                crate::i18n::t("a_backup_to_this_drive_is_alre"),
-            ));
-        }
-    }
     if !config.trusted_drives.contains_key(&req.drive_id) {
         return Err((
             StatusCode::BAD_REQUEST,
             crate::i18n::t("this_drive_isn_t_set_up_in_aeg"),
         ));
     }
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
     let mount_path = ensure_mounted_drive(&state, &req.drive_id).await?;
 
@@ -1499,7 +1504,13 @@ async fn start_backup(
         if guard.update_hold {
             return Err(updating());
         }
-        guard.running_drive_ids.insert(req.drive_id.clone());
+        // Checked and taken under one lock, so a passphrase change can't start in between.
+        if !guard.running_drive_ids.insert(req.drive_id.clone()) {
+            return Err((
+                StatusCode::CONFLICT,
+                crate::i18n::t("a_backup_to_this_drive_is_alre"),
+            ));
+        }
     }
     let state_clone = state.clone();
     let drive_id = req.drive_id.clone();
@@ -1512,8 +1523,9 @@ async fn start_backup(
             guard.backup_progress.remove(&drive_id);
             guard.running_cancel_tokens.remove(&drive_id);
         }
-        if let Err(err) = result {
-            error!("Manual backup failed: {}", Redact::new(err));
+        match result {
+            Ok(_) => remember_typed(&state_clone, &drive_id, typed).await,
+            Err(err) => error!("Manual backup failed: {}", Redact::new(err)),
         }
     });
 
@@ -1545,6 +1557,7 @@ async fn test_restore(
         ));
     }
     let mount = PathBuf::from(ensure_mounted_drive(&state, &req.drive_id).await?);
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
     {
         let mut guard = state.write().await;
@@ -1594,6 +1607,10 @@ async fn test_restore(
         Checked::Changed => (None, Some("changed")),
         Checked::Stopped => (None, Some("stopped")),
     };
+    // A stopped check may end before restic opened the backup: the passphrase is unproven.
+    if skipped != Some("stopped") {
+        remember_typed(&state, &req.drive_id, typed).await;
+    }
     Ok(Json(RestoreTestResponse { result, skipped }))
 }
 
@@ -1604,7 +1621,7 @@ fn being_checked() -> (StatusCode, String) {
     )
 }
 
-fn in_use() -> (StatusCode, String) {
+pub(crate) fn in_use() -> (StatusCode, String) {
     (
         StatusCode::CONFLICT,
         crate::i18n::t("wait_until_this_backup_s_backu"),
@@ -1637,6 +1654,7 @@ async fn check_thoroughly(
         ));
     }
     let mount = PathBuf::from(ensure_mounted_drive(&state, &req.drive_id).await?);
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
     {
         let mut guard = state.write().await;
@@ -1674,6 +1692,10 @@ async fn check_thoroughly(
             ))
         }
     };
+    // A stopped check may end before restic opened the backup: the passphrase is unproven.
+    if outcome != "stopped" {
+        remember_typed(&state, &req.drive_id, typed).await;
+    }
     Ok(Json(ThoroughCheckResponse { outcome }))
 }
 
@@ -1693,6 +1715,7 @@ async fn list_snapshots(
         .clone();
 
     let mount_path = ensure_mounted_drive(&state, &req.drive_id).await?;
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
 
     let restic = Restic::resolve(config.restic_path.as_deref()).map_err(|_| {
@@ -1706,7 +1729,7 @@ async fn list_snapshots(
         .snapshots(&repo_path, &passphrase)
         .await
         .map_err(|e| restic_err(e, &crate::i18n::t("could_not_read_backups_from_th")))?;
-
+    remember_typed(&state, &req.drive_id, typed).await;
     Ok(Json(SnapshotsResponse { snapshots }))
 }
 
@@ -1726,6 +1749,7 @@ async fn snapshot_stats(
         .clone();
 
     let mount_path = ensure_mounted_drive(&state, &req.drive_id).await?;
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
 
     let restic = Restic::resolve(config.restic_path.as_deref()).map_err(|_| {
@@ -1750,6 +1774,7 @@ async fn snapshot_stats(
     }
     .map_err(|e| restic_err(e, &crate::i18n::t("could_not_read_backup_details")))?;
 
+    remember_typed(&state, &req.drive_id, typed).await;
     Ok(Json(SnapshotStatsResponse {
         total_size: stats.total_size,
         total_file_count: stats.total_file_count,
@@ -1772,6 +1797,7 @@ async fn browse_snapshot(
         .clone();
 
     let mount_path = ensure_mounted_drive(&state, &req.drive_id).await?;
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
 
     let restic = Restic::resolve(config.restic_path.as_deref()).map_err(|_| {
@@ -1803,6 +1829,7 @@ async fn browse_snapshot(
         .await
         .map_err(|e| restic_err(e, &crate::i18n::t("could_not_read_the_contents_of")))?;
 
+    remember_typed(&state, &req.drive_id, typed).await;
     Ok(Json(BrowseResponse { entries }))
 }
 
@@ -1853,6 +1880,7 @@ async fn restore_snapshot(
     }
 
     let mount_path = ensure_mounted_drive(&state, &req.drive_id).await?;
+    let typed = req.passphrase.clone();
     let passphrase = resolve_passphrase(&config, &req.drive_id, req.passphrase)?;
 
     let restic = Restic::resolve(config.restic_path.as_deref()).map_err(|_| {
@@ -1936,6 +1964,7 @@ async fn restore_snapshot(
             crate::i18n::t("nothing_was_restored"),
         ));
     }
+    remember_typed(&state, &req.drive_id, typed).await;
     Ok(Json(RestoreResponse {
         status: "completed".to_string(),
         target_path: target.to_string_lossy().into_owned(),
@@ -2128,7 +2157,7 @@ async fn eject_drive(
     }))
 }
 
-async fn ensure_mounted_drive(
+pub(crate) async fn ensure_mounted_drive(
     state: &SharedState,
     drive_id: &str,
 ) -> Result<String, (StatusCode, String)> {
@@ -2181,7 +2210,7 @@ async fn ensure_mounted_drive(
 }
 
 /// User-facing error for a failed restic call: wrong passphrase is surfaced, rest gets `fallback`.
-fn restic_err(err: anyhow::Error, fallback: &str) -> (StatusCode, String) {
+pub(crate) fn restic_err(err: anyhow::Error, fallback: &str) -> (StatusCode, String) {
     error!("restic call failed: {:#}", err);
     let msg = err.to_string();
     if msg == crate::restic::WRONG_PASSPHRASE {
@@ -2189,45 +2218,6 @@ fn restic_err(err: anyhow::Error, fallback: &str) -> (StatusCode, String) {
     } else {
         (StatusCode::INTERNAL_SERVER_ERROR, fallback.to_string())
     }
-}
-
-fn resolve_passphrase(
-    config: &crate::config::AgentConfig,
-    drive_id: &str,
-    provided: Option<String>,
-) -> Result<String, (StatusCode, String)> {
-    if let Some(pass) = provided {
-        if pass.trim().is_empty() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                crate::i18n::t("enter_your_passphrase"),
-            ));
-        }
-        return Ok(pass);
-    }
-    let remember = config
-        .trusted_drives
-        .get(drive_id)
-        .is_some_and(|d| d.options.remember_passphrase);
-    if remember && !config.paranoid_mode {
-        return keychain::get_passphrase(drive_id)
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    crate::i18n::t("couldn_t_read_the_saved_passph"),
-                )
-            })?
-            .ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    crate::i18n::t("enter_your_passphrase"),
-                )
-            });
-    }
-    Err((
-        StatusCode::BAD_REQUEST,
-        crate::i18n::t("enter_your_passphrase"),
-    ))
 }
 
 #[cfg(test)]
