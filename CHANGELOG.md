@@ -17,6 +17,7 @@
 - Behind the scenes for the next update: a backup can get a recovery passphrase to write down (a second passphrase that also opens it), and its passphrase can be changed. If you unplug the drive while the passphrase changes, both the old and the new one keep working. If a remembered passphrase stops working when the drive is plugged in (it was changed on another computer), Aegis asks for it once and remembers the new one.
 - Old versions are never deleted automatically after many files change at once. When many files changed or disappeared since the last backup, the backup's card says old versions are kept safe until you check, with **Everything is fine** and **Restore files**. Until then backups keep running but nothing old is cleaned up; on an almost full drive the backup stops and says why instead of making room.
 - A backup's ⋯ menu has **Save recovery passphrase…**, which shows a second passphrase of four words once and prints it on a sheet titled "Recovery passphrase", and **Change passphrase…**, which suggests a new passphrase and offers its sheet when done.
+- A new look for the passphrase sheet: the passphrase in a framed box in large letters, numbered steps for getting files back, and a QR code to the Aegis help and download page. When Aegis is not in English, the headings, the warning and the steps also have the English text under them, for whoever finds the sheet. It fits on one A4 or Letter page.
 
 ## 1.0.1 (2026-12-06)
 
