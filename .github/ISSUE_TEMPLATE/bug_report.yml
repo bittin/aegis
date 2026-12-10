@@ -4,21 +4,24 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Thanks for helping! Please never paste your passphrase here.
+      value: >-
+        Thanks for helping! Please never paste your passphrase here. Sent from Aegis? The report
+        at the bottom is already filled in: you can submit as it is.
   - type: textarea
     id: what
     attributes:
       label: What happened?
-      description: What did you do, what did you expect, what happened instead?
-    validations:
-      required: true
+      description: What did you do, and what went wrong? Skip this if the report from Aegis below already says it.
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: What should have happened instead?
   - type: dropdown
     id: os
     attributes:
       label: Your computer
       options: [Windows, Mac (Apple chip), Mac (Intel), Linux]
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
@@ -29,8 +32,12 @@ body:
     attributes:
       label: Drive type
       options: [USB stick, USB hard drive / SSD, SD card, Other / not sure]
+  # The id is `body` so the app's "Report on GitHub" link fills this field with its report.
   - type: textarea
-    id: logs
+    id: body
     attributes:
-      label: Log file (optional)
-      description: In Aegis go to Advanced → Open log files and attach the newest file. Logs never contain your passphrase.
+      label: Report from Aegis
+      description: >-
+        In Aegis, open Settings → Report a problem… and paste the report here (the app fills it
+        in for you when you click Report on GitHub). It never contains your passphrase. If you
+        can, also attach the full log file (Save full log… in the same window).
