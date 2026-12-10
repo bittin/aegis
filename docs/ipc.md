@@ -209,11 +209,16 @@ Response:
 ## Snapshot Stats
 `POST /v1/snapshots/stats`
 
+Counts the whole snapshot. With `paths` (folders as returned by the browse API,
+`entries[].path`), counts only the files under those folders: the Restore screen totals the
+folders the user ticked this way.
+
 Request:
 ```
 {
   "drive_id": "...",
   "snapshot_id": "...",
+  "paths": [],
   "passphrase": "..."
 }
 ```
@@ -260,12 +265,22 @@ Response:
 everything. Either way, files land relative to the backed-up folders' common parent (e.g.
 `<target_path>/Documents/notes.txt`, not `<target_path>/home/user/Documents/notes.txt`).
 
+`target_path` is a folder the user chose (absolute; it may already hold files, none of which
+are overwritten). Without it, send `new_folder`: the agent makes a new folder of that name on
+the Desktop (the home folder if there is no Desktop), or "name (2)", "name (3)", … if the name
+is taken, so it never restores into a folder that was already there. Characters a folder name
+can't have become `-`, and a name Windows reserves (`CON`, `nul.txt`, `COM1`, …) gets `_`
+after its first part. If the restore fails or is stopped, the new folder is removed again
+while still empty; if it finishes but brought nothing back, the folder is removed and the
+request fails with `422`. The response's `target_path` says where the files went.
+
 Request:
 ```
 {
   "drive_id": "...",
   "snapshot_id": "...",
   "target_path": "/home/user/Restore",
+  "new_folder": null,
   "include_paths": [],
   "passphrase": "..."
 }
@@ -273,7 +288,7 @@ Request:
 
 Response:
 ```
-{"status": "completed"}
+{"status": "completed", "target_path": "/home/user/Restore"}
 ```
 
 ## Test Restore
