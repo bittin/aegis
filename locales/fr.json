@@ -119,9 +119,9 @@
     "start_aegis_when_i_log_in_need": "",
     "check_backups_thoroughly_much": "",
     "automatically_delete_old_backu": "",
-    "also_erase_everything_on_the_d": "",
-    "language": "",
-    "language_system": "",
+    "also_erase_everything_on_the_d": "Supprimer également tout le contenu du disque en procédant de telle sorte que personne ne puisse être en mesure de récupérer les données. Le disque doit être raccordé et ne doit pas contenir d'autres sauvegardes.",
+    "language": "Langue",
+    "language_system": "Comme sur cet ordinateur",
     "theme_match_system_click_to_ch": "",
     "theme_light_click_to_change": "",
     "theme_dark_click_to_change": "",
@@ -436,5 +436,8 @@
     "tray_running": "",
     "recovery_note": "",
     "type_name_to_confirm": "",
-    "confirm_passphrase": ""
+    "confirm_passphrase": "",
+    "language_name": "English",
+    "this_computer": "Cet ordinateur",
+    "start_aegis_when_i_log_in": "Lancer Aegis après m'être authentifié"
 }
